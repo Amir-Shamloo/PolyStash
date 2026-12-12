@@ -235,7 +235,7 @@ impl Id3Tag {
     }
 
     /// Walk frames and return the first picture.
-    fn scan_frames<'a>(&self, mut body: &'a [u8]) -> Option<DynamicImage> {
+    fn scan_frames(&self, mut body: &[u8]) -> Option<DynamicImage> {
         for _ in 0..MAX_FRAMES {
             let frame = self.next_frame(body)?;
             if let Some(img) = frame.picture(self) {
@@ -306,7 +306,7 @@ impl Id3Tag {
     /// Descriptions are single-byte terminated, except UTF-16, which uses a doubled
     /// null byte. UTF-16 descriptions are scanned in aligned pairs so a high byte
     /// next to the terminator cannot be mistaken for it.
-    fn skip_description<'a>(bytes: &'a [u8], encoding: TextEncoding) -> Option<&'a [u8]> {
+    fn skip_description(bytes: &[u8], encoding: TextEncoding) -> Option<&[u8]> {
         let width = encoding.terminator_width();
         let end = bytes
             .chunks_exact(width)
