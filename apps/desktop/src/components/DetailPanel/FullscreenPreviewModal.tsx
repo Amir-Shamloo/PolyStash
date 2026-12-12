@@ -10,6 +10,8 @@ import { ThreeViewer, DdsViewer } from './ThreeViewer';
 import { PanoramaViewer } from './PanoramaViewer';
 import { IESLightViewer } from './IESLightViewer';
 import { VideoPreviewPlayer } from './VideoPreviewPlayer';
+import { AudioPreviewPlayer } from './AudioPreviewPlayer';
+import { getAssetThumbnailUrls } from '../AssetGrid/ThumbnailCarousel';
 import styles from './FullscreenPreviewModal.module.css';
 
 export interface FullscreenPreviewModalProps {
@@ -30,17 +32,10 @@ function TextureFullscreenViewer({ asset, fallbackUrl }: { asset: Asset; fallbac
   return <ZoomableImage src={sourceUrl} alt={asset.fileName} />;
 }
 
-function FullscreenContent({
-  asset,
-  onClose,
-  snapshotUrl,
-}: {
-  asset: Asset;
-  onClose: () => void;
-  snapshotUrl?: string | null;
-}) {
-  const preview = resolvePreview(asset, snapshotUrl);
-
+function renderSpatialFullscreen(
+  preview: ReturnType<typeof resolvePreview>,
+  onClose: () => void
+) {
   switch (preview.type) {
     case 'model':
       return (
@@ -74,6 +69,35 @@ function FullscreenContent({
       return (
         <DdsViewer
           filePath={preview.path}
+          isFullscreen
+          onToggleFullscreen={onClose}
+        />
+      );
+    default:
+      return null;
+  }
+}
+
+function FullscreenContent({
+  asset,
+  onClose,
+  snapshotUrl,
+}: {
+  asset: Asset;
+  onClose: () => void;
+  snapshotUrl?: string | null;
+}) {
+  const preview = resolvePreview(asset, snapshotUrl);
+  const spatialNode = renderSpatialFullscreen(preview, onClose);
+  if (spatialNode) return spatialNode;
+
+  switch (preview.type) {
+    case 'audio':
+      return (
+        <AudioPreviewPlayer
+          filePath={preview.path}
+          coverUrl={getAssetThumbnailUrls(asset, snapshotUrl)[0] ?? null}
+          autoPlay
           isFullscreen
           onToggleFullscreen={onClose}
         />

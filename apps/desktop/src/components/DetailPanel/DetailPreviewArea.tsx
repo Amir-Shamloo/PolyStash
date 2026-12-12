@@ -9,7 +9,8 @@ import { PanoramaViewer } from './PanoramaViewer';
 import { UsdConvertView } from './UsdConvertView';
 import { IESLightViewer } from './IESLightViewer';
 import { VideoPreviewPlayer } from './VideoPreviewPlayer';
-import { ThumbnailCarousel } from '../AssetGrid/ThumbnailCarousel';
+import { AudioPreviewPlayer } from './AudioPreviewPlayer';
+import { ThumbnailCarousel, getAssetThumbnailUrls } from '../AssetGrid/ThumbnailCarousel';
 import { FullscreenPreviewModal } from './FullscreenPreviewModal';
 import { PlaceholderView } from './PlaceholderView';
 import styles from './DetailPreviewArea.module.css';
@@ -29,28 +30,72 @@ function IconMaximize({ size = 13 }: { size?: number }) {
   );
 }
 
-function PreviewBody({
+const NON_PLAYABLE_VIDEO_EXTENSIONS = new Set([
+  'wmv', 'flv', 'f4v', 'rm', 'vob', 'm2v', 'mpv', 'mpe', 'amv', 'mpg', 'mpeg', 'mp2', '3gp',
+]);
+
+function NonPlayableVideoFallback({
   asset,
   snapshotUrl,
   imgClassName,
-  onFullscreen,
-  onModelStats,
 }: {
   asset: Asset;
   snapshotUrl?: string | null;
   imgClassName?: string;
-  onFullscreen: () => void;
-  onModelStats?: (stats: ModelStats) => void;
 }) {
-  const preview = resolvePreview(asset, snapshotUrl);
-  const thumbnailFallback = useMemo(
-    () => <PlaceholderView kind={asset.kind} ext={asset.extension.toLowerCase()} />,
-    [asset.kind, asset.extension]
-  );
+  const posterUrls = getAssetThumbnailUrls(asset, snapshotUrl);
+  const ext = asset.extension.toLowerCase();
 
+  if (posterUrls.length === 0) {
+    return (
+      <PlaceholderView
+        kind={asset.kind}
+        ext={ext}
+        message="Format not playable in-app"
+      />
+    );
+  }
+
+  return (
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+      <ThumbnailCarousel
+        asset={asset}
+        snapshotUrl={snapshotUrl}
+        imgClassName={imgClassName}
+        alt={asset.fileName}
+        fallback={<PlaceholderView kind={asset.kind} ext={ext} message="Format not playable in-app" />}
+      />
+      <div
+        role="note"
+        style={{
+          position: 'absolute',
+          left: '50%',
+          bottom: 'var(--space-2)',
+          transform: 'translateX(-50%)',
+          padding: '3px 10px',
+          borderRadius: 'var(--radius-full)',
+          background: 'var(--color-bg-overlay)',
+          border: '1px solid var(--color-border)',
+          color: 'var(--color-text-secondary)',
+          fontSize: '11px',
+          whiteSpace: 'nowrap',
+          backdropFilter: 'blur(8px)',
+          pointerEvents: 'none',
+          zIndex: 5,
+        }}
+      >
+        Format not playable in-app
+      </div>
+    </div>
+  );
+}
+
+function renderViewerPreview(
+  preview: ReturnType<typeof resolvePreview>,
+  onFullscreen: () => void,
+  onModelStats?: (stats: ModelStats) => void
+) {
   switch (preview.type) {
-    case 'video':
-      return <VideoPreviewPlayer filePath={preview.path} onToggleFullscreen={onFullscreen} />;
     case 'model':
       return (
         <ThreeViewer
@@ -67,6 +112,55 @@ function PreviewBody({
       return <IESLightViewer filePath={preview.path} extension={preview.extension} onToggleFullscreen={onFullscreen} />;
     case 'dds':
       return <DdsViewer filePath={preview.path} onToggleFullscreen={onFullscreen} />;
+    default:
+      return null;
+  }
+}
+
+function PreviewBody({
+  asset,
+  snapshotUrl,
+  imgClassName,
+  onFullscreen,
+  onModelStats,
+}: {
+  asset: Asset;
+  snapshotUrl?: string | null;
+  imgClassName?: string;
+  onFullscreen: () => void;
+  onModelStats?: (stats: ModelStats) => void;
+}) {
+  const preview = resolvePreview(asset, snapshotUrl);
+  const ext = asset.extension.toLowerCase();
+  const coverUrl = getAssetThumbnailUrls(asset, snapshotUrl)[0] ?? null;
+  const thumbnailFallback = useMemo(
+    () => <PlaceholderView kind={asset.kind} ext={ext} />,
+    [asset.kind, ext]
+  );
+
+  const viewerNode = renderViewerPreview(preview, onFullscreen, onModelStats);
+  if (viewerNode) return viewerNode;
+
+  switch (preview.type) {
+    case 'audio':
+      return (
+        <AudioPreviewPlayer
+          filePath={preview.path}
+          coverUrl={coverUrl}
+          onToggleFullscreen={onFullscreen}
+        />
+      );
+    case 'video':
+      if (NON_PLAYABLE_VIDEO_EXTENSIONS.has(ext)) {
+        return (
+          <NonPlayableVideoFallback
+            asset={asset}
+            snapshotUrl={snapshotUrl}
+            imgClassName={imgClassName}
+          />
+        );
+      }
+      return <VideoPreviewPlayer filePath={preview.path} onToggleFullscreen={onFullscreen} />;
     case 'thumbnail':
       return (
         <>

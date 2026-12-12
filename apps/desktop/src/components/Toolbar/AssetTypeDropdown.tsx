@@ -14,6 +14,13 @@ interface KindDefinition {
   icon: (props: { size?: number }) => JSX.Element;
 }
 
+const VideoGlyph = ({ size = 16 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <rect x="2" y="4" width="20" height="16" rx="2" />
+    <polygon points="10 8 16 12 10 16 10 8" fill="currentColor" />
+  </svg>
+);
+
 const KIND_DEFS: KindDefinition[] = [
   {
     kind: '3d_model',
@@ -88,12 +95,15 @@ const KIND_DEFS: KindDefinition[] = [
     badge: 'VID',
     formats: ['mp4', 'mov', 'avi', 'mkv', 'webm', 'm4v'],
     color: '#ef4444',
-    icon: ({ size = 16 }) => (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <rect x="2" y="4" width="20" height="16" rx="2" />
-        <polygon points="10 8 16 12 10 16 10 8" fill="currentColor" />
-      </svg>
-    ),
+    icon: VideoGlyph,
+  },
+  {
+    kind: 'audio',
+    label: 'Audio',
+    badge: 'AUD',
+    formats: ['mp3', 'm4a', 'flac', 'wav', 'aiff', 'alac', 'aac', 'wma', 'ogg'],
+    color: '#ec4899',
+    icon: VideoGlyph,
   },
   {
     kind: 'image',

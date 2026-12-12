@@ -4,7 +4,17 @@ import { extractSbsarTextures, type SbsarTextures } from '../components/DetailPa
 import { USD_EXTENSIONS } from './usdToGlb';
 import { getAssetThumbnailUrls } from '../components/AssetGrid/ThumbnailCarousel';
 
-export const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v']);
+export const AUDIO_EXTENSIONS = new Set([
+  'mp3', 'm4a', 'flac', 'wav', 'aiff', 'alac', 'aac', 'wma', 'ogg',
+]);
+export const VIDEO_EXTENSIONS = new Set([
+  'mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v',
+  'wmv', 'flv', 'f4v', 'mpeg', 'mpg', 'mp2', 'mpe', 'mpv', 'm2v',
+  '3gp', 'vob', 'ogv', 'rm', 'amv',
+]);
+export const VIEWER_EXTENSIONS = new Set([
+  '3mf', 'lwo', 'bvh', 'pcd', 'ifc', 'step', 'stp', 'iges', 'igs', 'las', 'laz',
+]);
 export const PANORAMA_EXTENSIONS = new Set(['hdr', 'exr', 'hdri']);
 export const LIGHT_EXTENSIONS = new Set(['ies', 'ldt']);
 export const GPU_TEXTURE_EXTENSIONS = new Set(['dds', 'ktx', 'ktx2']);
@@ -13,6 +23,7 @@ export const NO_PREVIEW_EXTENSIONS = new Set(['abc', 'x3d', 'avif', 'ztl', 'zpr'
 const MODEL_NO_PREVIEW_EXTENSIONS = new Set(['abc', 'x3d', 'ztl', 'zpr', 'zbr']);
 
 export type PreviewView =
+  | { type: 'audio'; path: string; extension: string }
   | { type: 'video'; path: string }
   | { type: 'model'; path: string; extension: string; sbsarTextures?: SbsarTextures }
   | { type: 'usd-convert'; asset: Asset }
@@ -21,6 +32,15 @@ export type PreviewView =
   | { type: 'dds'; path: string }
   | { type: 'thumbnail'; urls: string[] }
   | { type: 'placeholder'; kind: AssetKind; extension: string; message?: string };
+
+function resolveAudio(asset: Asset): PreviewView | null {
+  if (!asset.filePath) return null;
+  const ext = asset.extension.toLowerCase();
+  if (asset.kind === 'audio' || AUDIO_EXTENSIONS.has(ext)) {
+    return { type: 'audio', path: asset.filePath, extension: ext };
+  }
+  return null;
+}
 
 function resolveVideo(asset: Asset): PreviewView | null {
   if (!asset.filePath) return null;
@@ -82,6 +102,14 @@ function resolveModel(asset: Asset): PreviewView | null {
   return null;
 }
 
+function resolveViewer(asset: Asset): PreviewView | null {
+  const ext = asset.extension.toLowerCase();
+  if (VIEWER_EXTENSIONS.has(ext) && asset.filePath) {
+    return { type: 'model', path: asset.filePath, extension: ext };
+  }
+  return resolveModel(asset);
+}
+
 function resolveEnvironment(asset: Asset): PreviewView | null {
   if (!asset.filePath) return null;
   const ext = asset.extension.toLowerCase();
@@ -135,10 +163,11 @@ export function resolvePreview(
   snapshotUrl?: string | null
 ): PreviewView {
   return (
+    resolveAudio(asset) ??
     resolveVideo(asset) ??
     resolveNoPreview(asset, snapshotUrl) ??
     resolveUsd(asset) ??
-    resolveModel(asset) ??
+    resolveViewer(asset) ??
     resolveEnvironment(asset) ??
     resolveGpuTexture(asset) ??
     resolveThumbnail(asset, snapshotUrl) ??
