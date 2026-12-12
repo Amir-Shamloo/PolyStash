@@ -225,7 +225,7 @@ impl Id3Tag {
     }
 
     /// Skip extended header if present.
-    fn skip_extended_header(&self, body: &[u8]) -> Option<&[u8]> {
+    fn skip_extended_header<'a>(&self, body: &'a [u8]) -> Option<&'a [u8]> {
         let size = match self.format.major {
             3 => 4 + usize::try_from(u32::from_be_bytes(body.get(..4)?.try_into().ok()?)).ok()?,
             4 => usize::try_from(syncsafe(body.get(..4)?)?).ok()?,
@@ -290,7 +290,7 @@ impl Id3Tag {
     }
 
     /// Skip everything in front of the image bytes.
-    fn skip_picture_header(&self, rest: &[u8], encoding: TextEncoding) -> Option<&[u8]> {
+    fn skip_picture_header<'a>(&self, rest: &'a [u8], encoding: TextEncoding) -> Option<&'a [u8]> {
         let after_format = if self.format.major == 2 {
             // Three-byte image format ("PNG"), no MIME string.
             rest.get(3..)?
@@ -306,7 +306,7 @@ impl Id3Tag {
     /// Descriptions are single-byte terminated, except UTF-16, which uses a doubled
     /// null byte. UTF-16 descriptions are scanned in aligned pairs so a high byte
     /// next to the terminator cannot be mistaken for it.
-    fn skip_description(bytes: &[u8], encoding: TextEncoding) -> Option<&[u8]> {
+    fn skip_description<'a>(bytes: &'a [u8], encoding: TextEncoding) -> Option<&'a [u8]> {
         let width = encoding.terminator_width();
         let end = bytes
             .chunks_exact(width)
