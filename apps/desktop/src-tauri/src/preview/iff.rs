@@ -174,7 +174,16 @@ mod tests {
         let mut payload = Vec::new();
         payload.extend_from_slice(&width.to_be_bytes());
         payload.extend_from_slice(&height.to_be_bytes());
-        payload.extend(vec![0x40_u8; width as usize * height as usize * channels as usize]);
+        let pixel_count = width as usize * height as usize;
+        match channels {
+            3 => payload.extend(vec![0x40_u8; pixel_count * 3]),
+            4 => {
+                for _ in 0..pixel_count {
+                    payload.extend_from_slice(&[0x40, 0x40, 0x40, 0xFF]);
+                }
+            }
+            _ => payload.extend(vec![0x40_u8; pixel_count * channels as usize]),
+        }
         payload
     }
 
