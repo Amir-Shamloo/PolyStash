@@ -22,6 +22,7 @@ pub enum AssetKind {
     Hdri,
     Ies,
     Video,
+    Audio,
     Image,
     Document,
     Other,
@@ -32,23 +33,37 @@ impl AssetKind {
         match ext.to_lowercase().as_str() {
             "fbx" | "obj" | "3ds" | "dae" | "gltf" | "glb" | "skp" | "blend"
             | "c4d" | "3dm" | "rfa" | "rvt" | "dwg" | "dxf" | "stl" | "usd" | "usda" | "usdc" | "usdz" | "max"
-            | "abc" | "ply" | "x3d" | "wrl" | "ztl" | "zpr" | "zbr" => AssetKind::Model3d,
+            | "ply" | "x3d" | "wrl" | "zbr" => AssetKind::Model3d,
+
+            // formats-v018.md §1 — 3D & CAD
+            "mb" | "ma" | "uasset" | "lxo" | "pln" | "pla" | "gsm" | "rte" | "rft"
+            | "sldprt" | "sldasm" | "ipt" | "iam" | "bip" | "ksp" | "d5a" | "zprj"
+            | "unitypackage" | "cuap" | "atl" | "aof" | "atlo" | "3mf" | "lwo"
+            | "ifc" | "step" | "stp" | "iges" | "igs" | "bvh" | "pcd" | "las" | "laz" => AssetKind::Model3d,
 
             "mat" | "vrmat" | "sbsar" | "sbs" | "mdl" => AssetKind::Material,
+            "skm" => AssetKind::Material,
 
             "jpg" | "jpeg" | "png" | "tga" | "tif" | "tiff" | "bmp" | "dds"
             | "ktx" | "ktx2" | "webp" | "avif" => AssetKind::Texture,
+            "arw" | "tx" => AssetKind::Texture,
 
             "hdr" | "exr" | "hdri" => AssetKind::Hdri,
 
             "ies" | "ldt" => AssetKind::Ies,
 
             "mp4" | "mov" | "avi" | "mkv" | "webm" | "m4v" => AssetKind::Video,
+            "wmv" | "flv" | "f4v" | "mpeg" | "mpg" | "mp2" | "mpe" | "mpv" | "m2v"
+            | "3gp" | "vob" | "ogv" | "rm" | "amv" => AssetKind::Video,
+
+            "mp3" | "m4a" | "flac" | "wav" | "aiff" | "alac" | "aac" | "wma" | "ogg" => AssetKind::Audio,
 
             "psd" | "psb" | "ai" | "svg" | "gif" => AssetKind::Image,
+            "eps" => AssetKind::Image,
 
             "pdf" | "txt" | "md" | "rtf" | "docx" => AssetKind::Document,
 
+            // Category 4 (icon-only) formats — ztl, zpr, zip, ls*, hip, py, … — land here.
             _ => AssetKind::Other,
         }
     }
@@ -61,6 +76,7 @@ impl AssetKind {
             AssetKind::Hdri      => "hdri",
             AssetKind::Ies       => "ies",
             AssetKind::Video     => "video",
+            AssetKind::Audio     => "audio",
             AssetKind::Image     => "image",
             AssetKind::Document  => "document",
             AssetKind::Other     => "other",
@@ -76,6 +92,7 @@ impl AssetKind {
             "hdri"      => AssetKind::Hdri,
             "ies"       => AssetKind::Ies,
             "video"     => AssetKind::Video,
+            "audio"     => AssetKind::Audio,
             "image"     => AssetKind::Image,
             "document"  => AssetKind::Document,
             _           => AssetKind::Other,
@@ -287,4 +304,89 @@ pub struct AssetPatch {
     /// Merged into the asset's existing metadata (not replaced).
     #[serde(default)]
     pub metadata: Option<HashMap<String, serde_json::Value>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AssetKind;
+
+    fn assert_all_classify(extensions: &[&str], expected: &AssetKind) {
+        for ext in extensions.iter().copied() {
+            assert_eq!(
+                &AssetKind::from_extension(ext),
+                expected,
+                "{} must classify as {}",
+                ext,
+                expected.as_str()
+            );
+        }
+    }
+
+    // formats-v018.md §1 is binding: both sides must agree on every row.
+    #[test]
+    fn v018_contract_rows_classify_as_declared() {
+        assert_all_classify(
+            &[
+                "mb", "ma", "uasset", "lxo", "pln", "pla", "gsm", "rte", "rft", "sldprt",
+                "sldasm", "ipt", "iam", "bip", "ksp", "d5a", "zprj", "unitypackage", "cuap",
+                "atl", "aof", "atlo", "3mf", "lwo", "ifc", "step", "stp", "iges", "igs",
+                "bvh", "pcd", "las", "laz",
+            ],
+            &AssetKind::Model3d,
+        );
+        assert_all_classify(&["skm"], &AssetKind::Material);
+        assert_all_classify(&["arw", "tx"], &AssetKind::Texture);
+        assert_all_classify(
+            &[
+                "wmv", "flv", "f4v", "mpeg", "mpg", "mp2", "mpe", "mpv", "m2v", "3gp", "vob",
+                "ogv", "rm", "amv",
+            ],
+            &AssetKind::Video,
+        );
+        assert_all_classify(
+            &["mp3", "m4a", "flac", "wav", "aiff", "alac", "aac", "wma", "ogg"],
+            &AssetKind::Audio,
+        );
+        assert_all_classify(&["eps"], &AssetKind::Image);
+        assert_all_classify(
+            &[
+                "zip", "tm", "udatasmith", "ls", "lsf", "ls8", "ls9", "ls10", "ls11", "ls12",
+                "d5scene", "d5p", "vantage", "ztl", "zpr", "spp", "tbscene", "tbmat", "unity",
+                "prefab", "hip", "hipnc", "hiplc", "hda", "otl", "bgeo", "sc", "vwx", "val",
+                "vrmesh", "cgeo", "vrscene", "ass", "orbx", "octprx", "rs", "mtl", "mtlx",
+                "rmtl", "sbsprs", "xsh", "renv", "uproject", "dyf", "dyn", "ini", "sat", "lw",
+                "mib", "f4p", "py", "ms", "mse", "mcr", "mzp", "mel", "gh", "ghuser", "rb",
+                "rbs", "csc", "csr",
+            ],
+            &AssetKind::Other,
+        );
+    }
+
+    #[test]
+    fn v018_acceptance_samples() {
+        assert_eq!(AssetKind::from_extension("wav"), AssetKind::Audio);
+        assert_eq!(AssetKind::from_extension("mp3"), AssetKind::Audio);
+        assert_eq!(AssetKind::from_extension("step"), AssetKind::Model3d);
+        assert_eq!(AssetKind::from_extension("mb"), AssetKind::Model3d);
+        assert_eq!(AssetKind::from_extension("ls12"), AssetKind::Other);
+    }
+
+    #[test]
+    fn audio_round_trips_through_strings() {
+        assert_eq!(AssetKind::Audio.as_str(), "audio");
+        assert_eq!(AssetKind::from_str("audio"), AssetKind::Audio);
+    }
+
+    /// The frontend has no `3d_model` entry for `abc` and falls back to
+    /// `other`, so the stored kind must match the filter.
+    #[test]
+    fn abc_classifies_as_other() {
+        assert_eq!(AssetKind::from_extension("abc"), AssetKind::Other);
+    }
+
+    #[test]
+    fn extension_matching_is_case_insensitive() {
+        assert_eq!(AssetKind::from_extension("WAV"), AssetKind::Audio);
+        assert_eq!(AssetKind::from_extension("Step"), AssetKind::Model3d);
+    }
 }

@@ -74,6 +74,170 @@ pub(crate) fn decode_embedded_image(bytes: &[u8]) -> Option<DynamicImage> {
         .or_else(|| decode_dib_at(bytes))
 }
 
+/// Entry-name keywords that mark a preview, best first (case-insensitive
+/// substring of the file name).
+const PREVIEW_ENTRY_KEYWORDS: [&str; 6] = [
+    "preview",
+    "thumbnail",
+    "thumb",
+    "cover",
+    "render",
+    "icon",
+];
+
+/// OPC packages (`.3mf`) reserve this part for the package thumbnail.
+const OPC_THUMBNAIL_ENTRY: &str = "metadata/thumbnail.png";
+
+/// Entry extensions the `image` crate decodes as a whole file.
+const IMAGE_ENTRY_EXTENSIONS: [&str; 9] = [
+    "png", "jpg", "jpeg", "bmp", "gif", "tga", "webp", "tif", "tiff",
+];
+
+/// Upper bound on one entry's uncompressed size; larger entries are never a
+/// preview and would only cost memory.
+const MAX_ARCHIVE_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Upper bound on entries decoded before giving up, so an archive full of
+/// image names cannot turn into a long decode chain.
+const MAX_ARCHIVE_CANDIDATES: usize = 8;
+
+/// Prefix scanned for an embedded preview inside a `.unitypackage` tarball.
+const UNITY_PACKAGE_SCAN_BYTES: u64 = 16 * 1024 * 1024;
+
+/// One archive entry that could hold the preview.
+struct ArchiveEntry {
+    index: usize,
+    name: String,
+    size: u64,
+}
+
+/// Extract the best embedded preview from a zip container.
+pub(crate) fn extract_zip_preview(source: &Path, output: &Path) -> Result<()> {
+    extract_archive_thumb(source, output, false)
+}
+
+/// `.3mf` is an OPC package whose `/Metadata/thumbnail.png` part is the
+/// package preview, so it is tried before the generic name heuristic.
+pub(crate) fn extract_3mf_thumb(source: &Path, output: &Path) -> Result<()> {
+    extract_archive_thumb(source, output, true)
+}
+
+/// `.unitypackage` is a gzipped tarball, not a zip. Repackaged files are zips,
+/// so the zip reader runs first; otherwise the embedded preview is scanned out
+/// of the first 16 MB.
+pub(crate) fn extract_unitypackage_thumb(source: &Path, output: &Path) -> Result<()> {
+    if extract_zip_preview(source, output).is_ok() {
+        return Ok(());
+    }
+
+    let head = read_prefix(source, UNITY_PACKAGE_SCAN_BYTES)?;
+    let img = decode_embedded_image(&head)
+        .ok_or_else(|| anyhow!("No embedded preview image found in Unity package"))?;
+    save_thumb(&img, output)
+}
+
+/// Decode the highest-ranked image entry in the archive.
+fn extract_archive_thumb(source: &Path, output: &Path, prefer_opc: bool) -> Result<()> {
+    let file = File::open(source)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+
+    let candidates = ranked_image_entries(&mut archive);
+    let ordered = opc_first(candidates, prefer_opc);
+    let img = ordered
+        .iter()
+        .take(MAX_ARCHIVE_CANDIDATES)
+        .find_map(|entry| decode_archive_entry(&mut archive, entry))
+        .ok_or_else(|| anyhow!("No embedded preview image found in archive"))?;
+
+    save_thumb(&img, output)
+}
+
+/// True when an archive entry can hold the preview: a file, an image
+/// extension, and small enough to decode.
+fn is_preview_candidate(entry: &zip::read::ZipFile<'_, File>, name: &str) -> bool {
+    if entry.is_dir() {
+        return false;
+    }
+    is_image_entry(name) && entry.size() <= MAX_ARCHIVE_ENTRY_BYTES
+}
+
+/// Image entries ordered by name keyword, then by descending size.
+fn ranked_image_entries(archive: &mut zip::ZipArchive<File>) -> Vec<ArchiveEntry> {
+    let mut entries = Vec::new();
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index_raw(index) else {
+            continue;
+        };
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        let name = name.into_owned();
+        if !is_preview_candidate(&entry, &name) {
+            continue;
+        }
+        entries.push(ArchiveEntry {
+            index,
+            name,
+            size: entry.size(),
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        preview_name_rank(&a.name)
+            .cmp(&preview_name_rank(&b.name))
+            .then_with(|| b.size.cmp(&a.size))
+    });
+    entries
+}
+
+/// True when the entry name ends in an extension the `image` crate decodes.
+fn is_image_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((_, extension)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    IMAGE_ENTRY_EXTENSIONS.contains(&extension)
+}
+
+/// Lower rank wins: the position of the first preview keyword in the entry's
+/// file name, or one past the list when no keyword matches.
+fn preview_name_rank(name: &str) -> usize {
+    let lower = name.to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+    PREVIEW_ENTRY_KEYWORDS
+        .iter()
+        .position(|keyword| file_name.contains(keyword))
+        .unwrap_or(PREVIEW_ENTRY_KEYWORDS.len())
+}
+
+/// Move the OPC thumbnail part to the front when the archive declares one.
+fn opc_first(mut entries: Vec<ArchiveEntry>, prefer_opc: bool) -> Vec<ArchiveEntry> {
+    if !prefer_opc {
+        return entries;
+    }
+    if let Some(position) = entries
+        .iter()
+        .position(|entry| entry.name.trim_start_matches('/').eq_ignore_ascii_case(OPC_THUMBNAIL_ENTRY))
+    {
+        let entry = entries.remove(position);
+        entries.insert(0, entry);
+    }
+    entries
+}
+
+/// Read one entry and decode it as an image file, then as an image payload.
+fn decode_archive_entry(
+    archive: &mut zip::ZipArchive<File>,
+    entry: &ArchiveEntry,
+) -> Option<DynamicImage> {
+    let mut file = archive.by_index(entry.index).ok()?;
+    let mut bytes = Vec::with_capacity(usize::try_from(entry.size).ok()?);
+    file.read_to_end(&mut bytes).ok()?;
+    image::load_from_memory(&bytes)
+        .ok()
+        .or_else(|| decode_embedded_image(&bytes))
+}
+
 /// SketchUp stores newer models as ZIP containers with a thumbnail entry and
 /// older ones as plain binaries with an embedded PNG.
 pub(crate) fn extract_skp_thumb(source: &Path, output: &Path) -> Result<()> {
@@ -524,7 +688,143 @@ pub(crate) async fn render_sbsar_maps(
 
 #[cfg(test)]
 mod tests {
-    use super::{sbsar_map_key, sbsar_map_rank};
+    use super::{
+        extract_3mf_thumb, extract_unitypackage_thumb, extract_zip_preview, sbsar_map_key,
+        sbsar_map_rank,
+    };
+    use std::io::{Cursor, Write};
+    use std::path::{Path, PathBuf};
+
+    /// A fresh, empty temp directory for one test.
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("polystash_archive_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A solid-colour PNG, so the decoded thumbnail's colour identifies it.
+    fn png(size: u32, color: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(size, size, image::Rgb(color));
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    /// Write a stored (uncompressed) zip with one entry per `(name, payload)`.
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, payload) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(payload).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    /// Centre pixel of the written thumbnail, clear of any resampling edge.
+    fn pixel(path: &Path) -> image::Rgba<u8> {
+        let img = image::open(path).unwrap().to_rgba8();
+        img.get_pixel(img.width() / 2, img.height() / 2).to_owned()
+    }
+
+    /// True when the thumbnail is predominantly blue rather than red.
+    fn is_blue(path: &Path) -> bool {
+        let rgba = pixel(path);
+        rgba[2] > rgba[0]
+    }
+
+    /// Extract the thumbnail of a zip built from `entries`, reporting whether it
+    /// is predominantly blue.
+    fn thumb_is_blue(
+        name: &str,
+        extract: fn(&Path, &Path) -> anyhow::Result<()>,
+        entries: &[(&str, &[u8])],
+    ) -> bool {
+        let dir = temp_dir(name);
+        let source = dir.join("input.zip");
+        let output = dir.join("thumb.png");
+        write_zip(&source, entries);
+        extract(&source, &output).unwrap();
+
+        let blue = is_blue(&output);
+        let _ = std::fs::remove_dir_all(&dir);
+        blue
+    }
+
+    /// A preview-named entry wins over a much larger generic image.
+    #[test]
+    fn zip_preview_prefers_a_preview_name_over_size() {
+        let big = png(64, [255, 0, 0]);
+        let small = png(2, [0, 0, 255]);
+        let entries: [(&str, &[u8]); 2] = [("model.png", &big), ("preview.png", &small)];
+        assert!(thumb_is_blue("keyword", extract_zip_preview, &entries));
+    }
+
+    /// Without a preview keyword the largest image wins.
+    #[test]
+    fn zip_preview_falls_back_to_the_largest_image() {
+        let small = png(2, [0, 0, 255]);
+        let big = png(64, [255, 0, 0]);
+        let entries: [(&str, &[u8]); 2] = [("a.png", &small), ("b.png", &big)];
+        assert!(!thumb_is_blue("size", extract_zip_preview, &entries));
+    }
+
+    /// `.3mf` prefers the OPC thumbnail part over a nicer-named entry.
+    #[test]
+    fn three_mf_prefers_the_opc_thumbnail_part() {
+        let model: &[u8] = b"<model/>";
+        let big = png(64, [255, 0, 0]);
+        let small = png(2, [0, 0, 255]);
+        let entries: [(&str, &[u8]); 3] = [
+            ("3D/3dmodel.model", model),
+            ("preview.png", &big),
+            ("Metadata/thumbnail.png", &small),
+        ];
+        assert!(thumb_is_blue("3mf", extract_3mf_thumb, &entries));
+    }
+
+    /// A tarball `.unitypackage` still yields the preview embedded in its prefix.
+    #[test]
+    fn unitypackage_falls_back_to_the_embedded_prefix() {
+        let dir = temp_dir("unity");
+        let source = dir.join("package.unitypackage");
+        let output = dir.join("thumb.png");
+        std::fs::write(&source, png(4, [0, 0, 255])).unwrap();
+
+        extract_unitypackage_thumb(&source, &output).unwrap();
+        assert!(is_blue(&output));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An archive holding no image returns an error instead of a blank thumb.
+    #[test]
+    fn archive_without_images_is_an_error() {
+        let dir = temp_dir("empty");
+        let source = dir.join("scene.cuap");
+        let output = dir.join("thumb.png");
+        let payload: &[u8] = b"no image here";
+        write_zip(&source, &[("scene.bin", payload)]);
+
+        assert!(extract_zip_preview(&source, &output).is_err());
+        assert!(!output.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Preview keywords rank ahead of generic names, best keyword first.
+    #[test]
+    fn preview_name_rank_orders_keywords() {
+        let ranked = ["preview.png", "thumbnail.png", "thumb.png", "icon.png"];
+        let ranks: Vec<usize> = ranked
+            .iter()
+            .map(|name| super::preview_name_rank(name))
+            .collect();
+        assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]), "{ranks:?}");
+        assert!(ranks[3] < super::preview_name_rank("model.png"));
+    }
 
     /// `basecolor` is the canonical name, so it must win the slot.
     #[test]

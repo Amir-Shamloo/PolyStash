@@ -5,7 +5,8 @@ import type { Asset } from '../../types';
 import { ThreeViewer, DdsViewer } from '../DetailPanel/ThreeViewer';
 import { PanoramaViewer } from '../DetailPanel/PanoramaViewer';
 import { IESLightViewer } from '../DetailPanel/IESLightViewer';
-import { ThumbnailCarousel } from '../AssetGrid/ThumbnailCarousel';
+import { AudioPreviewPlayer } from '../DetailPanel/AudioPreviewPlayer';
+import { ThumbnailCarousel, getAssetThumbnailUrls } from '../AssetGrid/ThumbnailCarousel';
 import { FullscreenPreviewModal } from '../DetailPanel/FullscreenPreviewModal';
 import { useModelSnapshot } from '../../lib/previewSnapshot';
 import { resolvePreview } from '../../lib/previewRouting';
@@ -244,6 +245,7 @@ function QuickLookHeader({ asset, onFullscreen }: { asset: Asset; onFullscreen: 
 const PLACEHOLDER_ICONS: Record<string, React.FC<{ size?: number }>> = {
   '3d_model': IconModel3D,
   video: IconVideo,
+  audio: IconVideo,
   document: IconFileText,
 };
 
@@ -265,12 +267,11 @@ interface ContentProps {
   onFullscreen: () => void;
 }
 
-function QuickLookPreviewContent({ asset, snapshotUrl, onFullscreen }: ContentProps) {
-  const preview = resolvePreview(asset, snapshotUrl);
-
+function renderSpatialQuickLook(
+  preview: ReturnType<typeof resolvePreview>,
+  onFullscreen: () => void
+) {
   switch (preview.type) {
-    case 'video':
-      return <VideoQuickLook filePath={preview.path} />;
     case 'model':
       return (
         <div className={styles.threeWrapper}>
@@ -300,6 +301,30 @@ function QuickLookPreviewContent({ asset, snapshotUrl, onFullscreen }: ContentPr
           <DdsViewer filePath={preview.path} onToggleFullscreen={onFullscreen} />
         </div>
       );
+    default:
+      return null;
+  }
+}
+
+function QuickLookPreviewContent({ asset, snapshotUrl, onFullscreen }: ContentProps) {
+  const preview = resolvePreview(asset, snapshotUrl);
+  const spatialNode = renderSpatialQuickLook(preview, onFullscreen);
+  if (spatialNode) return spatialNode;
+
+  switch (preview.type) {
+    case 'audio':
+      return (
+        <div className={styles.threeWrapper}>
+          <AudioPreviewPlayer
+            filePath={preview.path}
+            coverUrl={getAssetThumbnailUrls(asset, snapshotUrl)[0] ?? null}
+            autoPlay
+            onToggleFullscreen={onFullscreen}
+          />
+        </div>
+      );
+    case 'video':
+      return <VideoQuickLook filePath={preview.path} />;
     case 'thumbnail':
       return (
         <div className={styles.imgWrapper} style={{ position: 'relative' }}>

@@ -15,7 +15,7 @@ export const NON_MATERIAL_EXTENSIONS = new Set([
   'obj', 'stl', 'dxf', 'dae', 'ply', '3ds', 'wrl', 'fbx',
 ]);
 
-export const Z_UP_EXTENSIONS = new Set(['3ds']);
+export const Z_UP_EXTENSIONS = new Set(['3ds', 'las', 'laz']);
 
 /**
  * Centering helper:

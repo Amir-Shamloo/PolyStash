@@ -77,21 +77,37 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
     "fbx", "obj", "3ds", "dae", "gltf", "glb", "skp", "blend",
     "c4d", "3dm", "rfa", "rvt", "dwg", "dxf", "stl", "usd", "usda", "usdc", "usdz", "max",
     "abc", "ply", "x3d", "wrl", "ztl", "zpr", "zbr",
+    "mb", "ma", "uasset", "lxo", "pln", "pla", "gsm", "rte", "rft",
+    "sldprt", "sldasm", "ipt", "iam", "bip", "ksp", "d5a", "zprj",
+    "unitypackage", "cuap", "atl", "aof", "atlo", "3mf", "lwo",
+    "ifc", "step", "stp", "iges", "igs", "bvh", "pcd", "las", "laz",
     // Materials
-    "mat", "vrmat", "sbsar", "sbs", "mdl",
+    "mat", "vrmat", "sbsar", "sbs", "mdl", "skm",
     // Textures
     "jpg", "jpeg", "png", "tga", "tif", "tiff", "bmp", "dds",
-    "ktx", "ktx2", "webp", "avif",
+    "ktx", "ktx2", "webp", "avif", "arw", "tx",
     // HDRI/HDR
     "hdr", "exr", "hdri",
     // IES
     "ies", "ldt",
     // Video
     "mp4", "mov", "avi", "mkv", "webm", "m4v",
+    "wmv", "flv", "f4v", "mpeg", "mpg", "mp2", "mpe", "mpv", "m2v",
+    "3gp", "vob", "ogv", "rm", "amv",
+    // Audio
+    "mp3", "m4a", "flac", "wav", "aiff", "alac", "aac", "wma", "ogg",
     // Image layered
-    "psd", "psb", "ai", "svg", "gif",
+    "psd", "psb", "ai", "svg", "gif", "eps",
     // Docs
     "pdf", "txt", "md",
+    // Other (Category 4 — indexed, icon-only)
+    "zip", "tm", "udatasmith", "ls", "lsf", "ls8", "ls9", "ls10", "ls11", "ls12",
+    "d5scene", "d5p", "vantage", "spp", "tbscene", "tbmat", "unity", "prefab",
+    "hip", "hipnc", "hiplc", "hda", "otl", "bgeo", "sc", "vwx", "val",
+    "vrmesh", "cgeo", "vrscene", "ass", "orbx", "octprx", "rs", "mtl", "mtlx",
+    "rmtl", "sbsprs", "xsh", "renv", "uproject", "dyf", "dyn", "ini", "sat",
+    "lw", "mib", "f4p", "py", "ms", "mse", "mcr", "mzp", "mel", "gh",
+    "ghuser", "rb", "rbs", "csc", "csr",
 ];
 
 pub fn is_supported(ext: &str) -> bool {
@@ -383,5 +399,29 @@ pub struct LibraryWatcher {}
 impl LibraryWatcher {
     pub fn new() -> Self {
         Self {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_supported;
+
+    #[test]
+    fn v018_extensions_are_indexed() {
+        for ext in [
+            "ifc", "laz", "ogg", "ztl", "step", "mb", "ls12", "skm", "arw", "tx", "eps", "wav",
+        ] {
+            assert!(is_supported(ext), "{} must be indexed", ext);
+        }
+    }
+
+    #[test]
+    fn unknown_extensions_are_rejected() {
+        assert!(!is_supported("qwerty"));
+    }
+
+    #[test]
+    fn extension_matching_is_case_insensitive() {
+        assert!(is_supported("WAV"));
     }
 }

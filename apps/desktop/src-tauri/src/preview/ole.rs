@@ -1,8 +1,10 @@
 use anyhow::{anyhow, Result};
+use image::DynamicImage;
 use std::io::Read;
 use std::path::Path;
 
-use super::{find_png, save_thumb};
+use super::archive::decode_embedded_image;
+use super::save_thumb;
 
 /// The classic `BITMAPINFOHEADER`, tried before any other variant.
 const CLASSIC_HEADER: u32 = 40;
@@ -178,30 +180,162 @@ pub(crate) fn find_dib(bytes: &[u8]) -> Option<usize> {
     dib_offsets(bytes).next()
 }
 
-/// Extract the embedded OLE thumbnail from a 3ds Max (.max) or Revit (.rvt/.rfa/.rte)
-/// compound file and write a resized thumbnail. Max stores a DIB in the
-/// SummaryInformation stream; Revit stores a PNG in the `RevitPreview4.0` stream.
+/// Extract the embedded OLE thumbnail from a compound file and write a resized
+/// thumbnail.
+///
+/// Revit keeps a PNG in `RevitPreview4.0`, 3ds Max keeps a DIB in
+/// `\x05SummaryInformation`, and most other CAD tools name their preview stream
+/// `PreviewImage`, `Preview`, `Thumbnail`, or `Thumbnails`. Streams are tried in
+/// that order, then every remaining stream in walk order until one decodes.
 pub(crate) fn extract_ole_thumb(source: &Path, output: &Path) -> Result<()> {
     // OLE files are compound-binary; spurious files fail at open
     let mut cf = cfb::open(source)?;
-    let mut raw = Vec::new();
+    let streams = compound_streams(&cf);
 
-    for name in ["RevitPreview4.0", "\u{5}SummaryInformation"] {
-        if cf.exists(name) && cf.is_stream(name) {
-            cf.open_stream(name)?.read_to_end(&mut raw)?;
+    for preferred in PREFERRED_STREAMS {
+        let Some((path, _)) = streams
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(preferred))
+        else {
+            continue;
+        };
+        if let Some(img) = stream_image(&mut cf, path) {
+            return save_thumb(&img, output);
+        }
+    }
 
-            if let Some(idx) = find_png(&raw) {
-                let img = image::load_from_memory(&raw[idx..])?;
-                return save_thumb(&img, output);
-            }
-            if let Some(idx) = find_dib(&raw) {
-                let bmp = dib_to_bmp(&raw[idx..])?;
-                let img = image::load_from_memory(&bmp)?;
-                return save_thumb(&img, output);
-            }
-            raw.clear();
+    let others = streams
+        .iter()
+        .filter(|(_, name)| !is_preferred_stream(name))
+        .take(MAX_FALLBACK_STREAMS);
+    for (path, _) in others {
+        if let Some(img) = stream_image(&mut cf, path) {
+            return save_thumb(&img, output);
         }
     }
 
     Err(anyhow!("No embedded thumbnail found in OLE file"))
+}
+
+/// Stream names checked before the exhaustive scan, most specific first.
+const PREFERRED_STREAMS: [&str; 6] = [
+    "RevitPreview4.0",
+    "\u{5}SummaryInformation",
+    "PreviewImage",
+    "Preview",
+    "Thumbnail",
+    "Thumbnails",
+];
+
+/// Upper bound on one stream read. A preview is small, so a larger stream is
+/// skipped rather than truncated: its first megabyte is not the preview either.
+const MAX_STREAM_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Upper bound on streams inspected by the exhaustive fallback.
+const MAX_FALLBACK_STREAMS: usize = 16;
+
+/// Every stream in the compound file as `(path, leaf name)`, in walk order.
+fn compound_streams(cf: &cfb::CompoundFile<std::fs::File>) -> Vec<(String, String)> {
+    cf.walk()
+        .filter(|entry| entry.is_stream())
+        .filter_map(|entry| {
+            let path = entry.path().to_str()?.to_string();
+            Some((path, entry.name().to_string()))
+        })
+        .collect()
+}
+
+/// True for a stream already covered by [`PREFERRED_STREAMS`].
+fn is_preferred_stream(name: &str) -> bool {
+    PREFERRED_STREAMS
+        .iter()
+        .any(|preferred| name.eq_ignore_ascii_case(preferred))
+}
+
+/// Decode the first embedded image in one stream.
+fn stream_image(cf: &mut cfb::CompoundFile<std::fs::File>, path: &str) -> Option<DynamicImage> {
+    let size = cf.entry(path).ok()?.len();
+    if size == 0 || size > MAX_STREAM_BYTES {
+        return None;
+    }
+
+    let mut raw = Vec::with_capacity(usize::try_from(size).ok()?);
+    cf.open_stream(path).ok()?.read_to_end(&mut raw).ok()?;
+    decode_embedded_image(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_ole_thumb;
+    use std::io::{Cursor, Write};
+    use std::path::{Path, PathBuf};
+
+    /// A fresh, empty temp directory for one test.
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("polystash_ole_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A tiny PNG encoded by the `image` crate.
+    fn png_bytes() -> Vec<u8> {
+        let img = image::DynamicImage::new_rgba8(2, 2);
+        let mut bytes = Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    /// Write a compound file holding one stream per `(name, payload)` pair.
+    fn write_compound(path: &Path, streams: &[(&str, &[u8])]) {
+        let mut cf = cfb::create(path).unwrap();
+        for (name, payload) in streams {
+            cf.create_stream(*name)
+                .unwrap()
+                .write_all(payload)
+                .unwrap();
+        }
+    }
+
+    /// A stream carrying a preferred preview name is scanned first.
+    #[test]
+    fn finds_preview_stream_by_name() {
+        let dir = temp_dir("named");
+        let source = dir.join("part.rvt");
+        let output = dir.join("thumb.png");
+        write_compound(&source, &[("PreviewImage", &png_bytes())]);
+
+        extract_ole_thumb(&source, &output).unwrap();
+        assert!(output.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A preview in an unrecognised stream is still found by the fallback scan.
+    #[test]
+    fn falls_back_to_any_stream_holding_an_image() {
+        let dir = temp_dir("fallback");
+        let source = dir.join("part.ipt");
+        let output = dir.join("thumb.png");
+        write_compound(
+            &source,
+            &[("Geometry", b"not an image"), ("Payload", &png_bytes())],
+        );
+
+        extract_ole_thumb(&source, &output).unwrap();
+        assert!(output.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No decodable stream yields an error, so the job completes without a thumb.
+    #[test]
+    fn missing_preview_is_an_error() {
+        let dir = temp_dir("missing");
+        let source = dir.join("part.pln");
+        let output = dir.join("thumb.png");
+        write_compound(&source, &[("Geometry", b"still not an image")]);
+
+        assert!(extract_ole_thumb(&source, &output).is_err());
+        assert!(!output.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

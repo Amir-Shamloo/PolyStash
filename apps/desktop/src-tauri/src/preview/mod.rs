@@ -1,9 +1,12 @@
 mod archive;
+mod audio;
 mod cad;
 mod cineware;
 mod dds;
 mod document;
 mod embedded;
+mod eps;
+mod iff;
 mod material;
 mod ole;
 mod psd;
@@ -26,10 +29,22 @@ pub const THUMB_SIZE: u32 = 512;
 /// Formats rendered live in the frontend with three.js; the backend emits
 /// no thumbnail for these and completes the job immediately.
 ///
+/// `3mf` and `lwo` are deliberately absent: both carry an embedded preview the
+/// backend extracts (`archive::extract_3mf_thumb`, `iff::extract_iff_thumb`), so
+/// listing them here would short-circuit that extraction. `bvh` and `pcd` stay
+/// because those containers hold no preview at all.
+///
 /// `usd` is not here: raw USDA text has no headless preview, so it is a
 /// Category D icon. `usdz` keeps its three.js `USDZLoader` preview.
-const MESH_EXTENSIONS: [&str; 10] = [
+const MESH_EXTENSIONS: [&str; 12] = [
     "gltf", "glb", "fbx", "obj", "stl", "dae", "ply", "usdz", "3ds", "wrl",
+    "bvh", "pcd",
+];
+
+/// Compound-file (OLE) formats whose preview lives in an embedded stream:
+/// 3ds Max, Revit, SolidWorks, Inventor, Archicad, and their exporters.
+const OLE_EXTENSIONS: [&str; 12] = [
+    "max", "rvt", "rfa", "rte", "rft", "sldprt", "sldasm", "ipt", "iam", "pln", "pla", "gsm",
 ];
 
 /// Containers that can genuinely hold several previews; a gallery is only
@@ -173,41 +188,69 @@ fn native_image_thumb(source: &Path, ext: &str, file_stem: &str, thumb_dir: &Pat
 
 /// Produce a thumbnail for a non-raster asset, returning the relative thumb path.
 async fn generate_thumbnail(ext: &str, full_source: &Path, file_stem: &str, thumb_dir: &Path) -> Result<String> {
-    if video::is_video(ext) {
+    // Audio goes first: its extension set is explicit in the contract, while
+    // `video::is_video` infers from the MIME table and would misroute any
+    // container both guesses claim.
+    if audio::is_audio(ext) {
+        audio::thumbnail(full_source, ext, file_stem, thumb_dir).await
+    } else if video::is_video(ext) {
         let thumb_file_name = format!("{}_thumb.jpg", file_stem);
         video::extract_video_thumb(full_source, &thumb_dir.join(&thumb_file_name)).await?;
         Ok(format!(".polystash/thumbs/{}", thumb_file_name))
-    } else if matches!(ext, "max" | "rvt" | "rfa" | "rte") {
+    } else if OLE_EXTENSIONS.contains(&ext) {
         let thumb_file_name = format!("{}_thumb.png", file_stem);
         ole::extract_ole_thumb(full_source, &thumb_dir.join(&thumb_file_name))?;
         Ok(format!(".polystash/thumbs/{}", thumb_file_name))
     } else {
-        generate_embedded_thumbnail(ext, full_source, file_stem, thumb_dir)
+        generate_embedded_thumbnail(ext, full_source, file_stem, thumb_dir).await
     }
 }
 
+/// Every embedded-preview extractor has this shape, which is what lets the
+/// dispatch below stay a table rather than a growing match.
+type Extractor = fn(&Path, &Path) -> Result<()>;
+
+/// Extension groups mapped to the extractor that produces their preview.
+/// Formats that share an extractor share a row.
+const EMBEDDED_EXTRACTORS: &[(&[&str], Extractor)] = &[
+    (&["skp"], archive::extract_skp_thumb),
+    (&["dwg"], cad::extract_dwg_thumb),
+    (&["dxf"], cad::extract_dxf_thumb),
+    (&["3dm"], embedded::extract_3dm_thumb),
+    (&["c4d"], cineware::extract_c4d_thumb),
+    (&["blend"], cineware::extract_preview_png_thumb),
+    (&["psd", "psb"], psd::extract_psd_thumb),
+    (&["exr", "hdr", "hdri"], raster::extract_hdr_thumb),
+    (&["vrmat"], material::extract_vrmat_thumb),
+    (&["ksp", "d5a", "zprj", "cuap", "zip"], archive::extract_zip_preview),
+    (&["3mf"], archive::extract_3mf_thumb),
+    (&["unitypackage"], archive::extract_unitypackage_thumb),
+    (&["mb", "ma", "lxo", "lwo"], iff::extract_iff_thumb),
+    (&["eps"], eps::extract_eps_thumb),
+];
+
 /// Embedded-thumbnail extraction for CAD/BIM, design, and material formats.
-fn generate_embedded_thumbnail(ext: &str, source: &Path, file_stem: &str, thumb_dir: &Path) -> Result<String> {
+async fn generate_embedded_thumbnail(ext: &str, source: &Path, file_stem: &str, thumb_dir: &Path) -> Result<String> {
     let thumb_file_name = format!("{}_thumb.png", file_stem);
     let thumb_dest = thumb_dir.join(&thumb_file_name);
-    let rel_thumb = format!(".polystash/thumbs/{}", thumb_file_name);
 
-    match ext {
-        "skp" => archive::extract_skp_thumb(source, &thumb_dest)?,
-        "dwg" => cad::extract_dwg_thumb(source, &thumb_dest)?,
-        "dxf" => cad::extract_dxf_thumb(source, &thumb_dest)?,
-        "3dm" => embedded::extract_3dm_thumb(source, &thumb_dest)?,
-        "c4d" => cineware::extract_c4d_thumb(source, &thumb_dest)?,
-        "blend" => cineware::extract_preview_png_thumb(source, &thumb_dest)?,
-        "psd" | "psb" => psd::extract_psd_thumb(source, &thumb_dest)?,
-        "exr" | "hdr" | "hdri" => raster::extract_hdr_thumb(source, &thumb_dest)?,
-        "vrmat" => material::extract_vrmat_thumb(source, &thumb_dest)?,
-        // No extractor for this format: let the caller complete without a
-        // thumbnail so the frontend shows its kind icon or live preview.
-        _ => return Err(anyhow!("No embedded thumbnail extractor for .{}", ext)),
+    // Camera RAW and Arnold's tiled TIFF are not decodable by `image`, so they
+    // are rendered by ffmpeg instead of an in-process extractor.
+    if raster::is_ffmpeg_image(ext) {
+        raster::ffmpeg_image_thumb(source, &thumb_dest).await?;
+        return Ok(format!(".polystash/thumbs/{}", thumb_file_name));
     }
 
-    Ok(rel_thumb)
+    // No extractor for this format: let the caller complete without a
+    // thumbnail so the frontend shows its kind icon or live preview.
+    let extractor = EMBEDDED_EXTRACTORS
+        .iter()
+        .find(|(extensions, _)| extensions.contains(&ext))
+        .map(|(_, extractor)| *extractor)
+        .ok_or_else(|| anyhow!("No embedded thumbnail extractor for .{}", ext))?;
+    extractor(source, &thumb_dest)?;
+
+    Ok(format!(".polystash/thumbs/{}", thumb_file_name))
 }
 
 /// Additional previews saved as `<stem>_thumb_<n>`, returned library-relative
@@ -721,4 +764,33 @@ pub fn start_preview_worker(state: Arc<AppState>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{audio, frontend_only};
+
+    /// 3MF and LWO carry an embedded preview, so the backend must extract it
+    /// instead of short-circuiting as a frontend-only mesh.
+    #[test]
+    fn meshes_with_embedded_previews_are_not_frontend_only() {
+        assert!(!frontend_only("3mf"));
+        assert!(!frontend_only("lwo"));
+    }
+
+    /// BVH and PCD have no embedded preview, so the frontend renders them live.
+    #[test]
+    fn meshes_without_embedded_previews_stay_frontend_only() {
+        assert!(frontend_only("bvh"));
+        assert!(frontend_only("pcd"));
+    }
+
+    /// The audio row is exactly the contract's; `.mp2` is a video container.
+    #[test]
+    fn audio_extensions_match_the_contract() {
+        for ext in ["mp3", "m4a", "flac", "wav", "aiff", "alac", "aac", "wma", "ogg"] {
+            assert!(audio::is_audio(ext), "{ext}");
+        }
+        assert!(!audio::is_audio("mp2"));
+    }
 }

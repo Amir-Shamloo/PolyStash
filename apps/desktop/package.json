@@ -25,11 +25,14 @@
     "@tauri-apps/plugin-fs": "^2.4.0",
     "@tauri-apps/plugin-shell": "^2.2.1",
     "clsx": "^2.1.1",
+    "laz-perf": "^0.0.7",
+    "occt-import-js": "^0.0.23",
     "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-virtual": "^2.10.4",
     "three": "^0.167.0",
+    "web-ifc": "^0.0.79",
     "zustand": "^5.0.0"
   },
   "devDependencies": {

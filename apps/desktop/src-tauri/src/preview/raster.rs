@@ -2,6 +2,7 @@ use anyhow::{anyhow, Result};
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageReader, Rgb, RgbImage};
 use serde_json::{json, Map, Value};
 use std::path::Path;
+use std::process::Stdio;
 
 use super::{aspect_ratio, round_two, save_thumb, structural};
 
@@ -15,6 +16,12 @@ pub fn is_native_image(ext: &str) -> bool {
         ext.to_lowercase().as_str(),
         "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tif" | "tiff" | "tga" | "webp" | "dds"
     )
+}
+
+/// Still images the `image` crate cannot decode and ffmpeg can: camera RAW
+/// (`.arw`) and Arnold's tiled TIFF output (`.tx`).
+pub(crate) fn is_ffmpeg_image(ext: &str) -> bool {
+    matches!(ext.to_lowercase().as_str(), "arw" | "tx")
 }
 
 /// In-process image downsampling using the native Rust `image` crate.
@@ -148,6 +155,37 @@ pub fn extract_hdr_thumb(source: &Path, output: &Path) -> Result<()> {
     let img = image::open(source)?;
     let toned = DynamicImage::ImageRgb8(tonemap_hdr(&img));
     save_thumb(&toned, output)
+}
+
+/// Decode camera RAW and tiled TIFF with ffmpeg's still-image demuxers.
+///
+/// ffmpeg is an external tool that may not be installed; the caller completes
+/// the job without a thumbnail in that case.
+pub(crate) async fn ffmpeg_image_thumb(source: &Path, output: &Path) -> Result<()> {
+    if let Some(parent) = output.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+
+    let out = super::spawn_command("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(source)
+        .args(["-vf", "scale=512:512"])
+        .args(["-frames:v", "1", "-y"])
+        .arg(output)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| anyhow!("Could not run ffmpeg: {e}"))?;
+
+    if !out.status.success() {
+        return Err(anyhow!(
+            "ffmpeg failed for {}: {}",
+            source.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+
+    Ok(())
 }
 
 fn tonemap_hdr(img: &DynamicImage) -> RgbImage {

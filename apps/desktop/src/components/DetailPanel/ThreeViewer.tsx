@@ -100,6 +100,8 @@ export function getExtension(path: string): string {
 export const MESH_EXTENSIONS = new Set([
   'gltf', 'glb', 'fbx', 'obj', 'stl', 'dae',
   '3ds', 'ply', 'wrl',
+  '3mf', 'lwo', 'bvh', 'pcd', 'las', 'laz', 'ifc',
+  'step', 'stp', 'iges', 'igs',
 ]);
 
 export function getModelPath(asset: {
