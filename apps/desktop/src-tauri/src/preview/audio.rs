@@ -35,6 +35,55 @@ const MAX_FRAMES: usize = 256;
 /// Upper bound on FLAC metadata blocks walked.
 const MAX_BLOCKS: usize = 128;
 
+/// FLAC metadata block header: one flag/type byte and a three-byte size.
+const FLAC_BLOCK_HEADER: usize = 4;
+
+/// The block type that holds `METADATA_BLOCK_PICTURE`.
+const FLAC_PICTURE_TYPE: u8 = 6;
+
+/// `METADATA_BLOCK_PICTURE` starts with the picture type, then the MIME type.
+const PICTURE_TYPE_BYTES: usize = 4;
+
+/// Width, height, colour depth, and palette size, four `u32` fields.
+const DIMENSION_BYTES: usize = 16;
+
+/// Header layout of one ID3v2 version: ids and frame headers changed size
+/// between v2.2 and v2.3/v2.4.
+#[derive(Clone, Copy)]
+struct FrameFormat {
+    major: u8,
+    id_len: usize,
+    header_len: usize,
+    /// Offset of the frame flag byte, absent in v2.2.
+    flags_at: Option<usize>,
+}
+
+impl FrameFormat {
+    /// Layout for the tag's major version, or `None` for a version we do not
+    /// read.
+    fn of(tag: &[u8]) -> Option<Self> {
+        let major = *tag.get(3)?;
+        let (id_len, header_len, flags_at) = match major {
+            2 => (3, 6, None),
+            3 | 4 => (4, 10, Some(8)),
+            _ => return None,
+        };
+        Some(Self {
+            major,
+            id_len,
+            header_len,
+            flags_at,
+        })
+    }
+}
+
+/// Syncsafe integer: seven bits per byte, high bit always clear.
+fn syncsafe(bytes: &[u8]) -> Option<u32> {
+    bytes.iter().try_fold(0_u32, |value, byte| {
+        (*byte < 0x80).then_some((value << 7) | u32::from(*byte))
+    })
+}
+
 /// True for the audio extensions the format contract lists.
 pub(crate) fn is_audio(ext: &str) -> bool {
     AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
@@ -186,7 +235,7 @@ impl Id3Tag {
     }
 
     /// Walk frames and return the first picture.
-    fn scan_frames(&self, mut body: &[u8]) -> Option<DynamicImage> {
+    fn scan_frames<'a>(&self, mut body: &'a [u8]) -> Option<DynamicImage> {
         for _ in 0..MAX_FRAMES {
             let frame = self.next_frame(body)?;
             if let Some(img) = frame.picture(self) {
@@ -198,7 +247,7 @@ impl Id3Tag {
     }
 
     /// Split the next frame off `body`.
-    fn next_frame(&self, body: &[u8]) -> Option<Frame<'_>> {
+    fn next_frame<'a>(&self, body: &'a [u8]) -> Option<Frame<'a>> {
         let id = body.get(..self.format.id_len)?;
         if id.iter().all(|byte| *byte == 0) {
             return None;
